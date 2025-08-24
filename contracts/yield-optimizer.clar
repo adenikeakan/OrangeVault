@@ -13,12 +13,18 @@
 (define-constant ERR_UNAUTHORIZED (err u100))
 (define-constant ERR_INSUFFICIENT_BALANCE (err u101))
 (define-constant ERR_PROTOCOL_ERROR (err u102))
+(define-constant ERR_INVALID_PROTOCOL (err u103))
 (define-constant CONTRACT_OWNER tx-sender)
+(define-constant ZEST_PROTOCOL "zest")
+(define-constant GRANITE_PROTOCOL "granite")
+(define-constant MIN_YIELD_THRESHOLD u100) ;; 1% in basis points
 
 ;; data vars
 (define-data-var zest-yield uint u0)
 (define-data-var granite-yield uint u0)
 (define-data-var total-deposited uint u0)
+(define-data-var last-yield-update uint u0)
+(define-data-var optimal-protocol (string-ascii 20) ZEST_PROTOCOL)
 
 ;; data maps
 (define-map user-balances principal uint)
@@ -30,8 +36,24 @@
         (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
         (ok true)))
 
+(define-public (set-protocol-address (protocol (string-ascii 20)) (address principal))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (asserts! (or (is-eq protocol ZEST_PROTOCOL) (is-eq protocol GRANITE_PROTOCOL)) ERR_INVALID_PROTOCOL)
+        (map-set protocol-addresses { protocol: protocol } address)
+        (ok true)))
+
+(define-public (update-zest-yield (new-yield uint))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (var-set zest-yield new-yield)
+        (var-set last-yield-update stacks-block-height)
+        (unwrap-panic (update-optimal-protocol))
+        (ok true)))
+
 (define-public (deposit (amount uint))
     (begin
+        (asserts! (> amount u0) ERR_INSUFFICIENT_BALANCE)
         (map-set user-balances tx-sender 
             (+ (default-to u0 (map-get? user-balances tx-sender)) amount))
         (var-set total-deposited (+ (var-get total-deposited) amount))
@@ -46,7 +68,26 @@
 
 (define-read-only (get-protocol-yields)
     { zest: (var-get zest-yield), 
-      granite: (var-get granite-yield) })
+      granite: (var-get granite-yield),
+      last-update: (var-get last-yield-update) })
+
+(define-read-only (get-optimal-protocol)
+    (var-get optimal-protocol))
+
+(define-read-only (get-protocol-address (protocol (string-ascii 20)))
+    (map-get? protocol-addresses { protocol: protocol }))
+
+(define-read-only (get-zest-yield-data)
+    { yield: (var-get zest-yield),
+      protocol: ZEST_PROTOCOL,
+      is-optimal: (is-eq (var-get optimal-protocol) ZEST_PROTOCOL) })
 
 ;; private functions
+(define-private (update-optimal-protocol)
+    (let ((zest-rate (var-get zest-yield))
+          (granite-rate (var-get granite-yield)))
+        (if (>= zest-rate granite-rate)
+            (var-set optimal-protocol ZEST_PROTOCOL)
+            (var-set optimal-protocol GRANITE_PROTOCOL))
+        (ok true)))
 
