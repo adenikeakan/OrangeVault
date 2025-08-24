@@ -101,7 +101,7 @@ OrangeVault is a smart contract-based DeFi yield optimizer that automatically re
 ### Local Development
 ```bash
 # Clone and enter project
-git clone <repository-url>
+git clone https://github.com/adenikeakan/OrangeVault.git
 cd orange-vault
 
 # Check contract syntax
@@ -182,7 +182,3 @@ This is currently in active MVP development. The project follows a structured bu
 - [Stacks.js Library](https://docs.hiro.so/stacksjs)
 
 ---
-
-**Current Build**: #2 - Zest Protocol Integration  
-**Next Milestone**: Granite protocol integration and yield comparison  
-**Target MVP Completion**: [Target Date]

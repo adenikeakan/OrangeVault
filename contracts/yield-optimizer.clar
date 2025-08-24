@@ -14,10 +14,13 @@
 (define-constant ERR_INSUFFICIENT_BALANCE (err u101))
 (define-constant ERR_PROTOCOL_ERROR (err u102))
 (define-constant ERR_INVALID_PROTOCOL (err u103))
+(define-constant ERR_INSUFFICIENT_FUNDS (err u104))
+(define-constant ERR_REBALANCE_FAILED (err u105))
 (define-constant CONTRACT_OWNER tx-sender)
 (define-constant ZEST_PROTOCOL "zest")
 (define-constant GRANITE_PROTOCOL "granite")
 (define-constant MIN_YIELD_THRESHOLD u100) ;; 1% in basis points
+(define-constant REBALANCE_THRESHOLD u50)  ;; 0.5% minimum difference for rebalancing
 
 ;; data vars
 (define-data-var zest-yield uint u0)
@@ -51,6 +54,23 @@
         (unwrap-panic (update-optimal-protocol))
         (ok true)))
 
+(define-public (update-granite-yield (new-yield uint))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (var-set granite-yield new-yield)
+        (var-set last-yield-update stacks-block-height)
+        (unwrap-panic (update-optimal-protocol))
+        (ok true)))
+
+(define-public (update-both-yields (zest-rate uint) (granite-rate uint))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (var-set zest-yield zest-rate)
+        (var-set granite-yield granite-rate)
+        (var-set last-yield-update stacks-block-height)
+        (unwrap-panic (update-optimal-protocol))
+        (ok true)))
+
 (define-public (deposit (amount uint))
     (begin
         (asserts! (> amount u0) ERR_INSUFFICIENT_BALANCE)
@@ -58,6 +78,34 @@
             (+ (default-to u0 (map-get? user-balances tx-sender)) amount))
         (var-set total-deposited (+ (var-get total-deposited) amount))
         (ok true)))
+
+(define-public (withdraw (amount uint))
+    (let ((user-balance (default-to u0 (map-get? user-balances tx-sender))))
+        (begin
+            (asserts! (> amount u0) ERR_INSUFFICIENT_BALANCE)
+            (asserts! (>= user-balance amount) ERR_INSUFFICIENT_FUNDS)
+            (map-set user-balances tx-sender (- user-balance amount))
+            (var-set total-deposited (- (var-get total-deposited) amount))
+            (ok true))))
+
+(define-public (rebalance-if-needed)
+    (let ((zest-rate (var-get zest-yield))
+          (granite-rate (var-get granite-yield))
+          (current-optimal (var-get optimal-protocol))
+          (yield-diff (if (> zest-rate granite-rate) 
+                         (- zest-rate granite-rate) 
+                         (- granite-rate zest-rate))))
+        (begin
+            (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+            (if (>= yield-diff REBALANCE_THRESHOLD)
+                (begin
+                    (unwrap-panic (update-optimal-protocol))
+                    (ok { rebalanced: true, 
+                          protocol: (var-get optimal-protocol),
+                          yield-difference: yield-diff }))
+                (ok { rebalanced: false, 
+                      protocol: current-optimal,
+                      yield-difference: yield-diff })))))
 
 ;; read only functions
 (define-read-only (get-user-balance (user principal))
@@ -81,6 +129,37 @@
     { yield: (var-get zest-yield),
       protocol: ZEST_PROTOCOL,
       is-optimal: (is-eq (var-get optimal-protocol) ZEST_PROTOCOL) })
+
+(define-read-only (get-granite-yield-data)
+    { yield: (var-get granite-yield),
+      protocol: GRANITE_PROTOCOL,
+      is-optimal: (is-eq (var-get optimal-protocol) GRANITE_PROTOCOL) })
+
+(define-read-only (get-yield-comparison)
+    (let ((zest-rate (var-get zest-yield))
+          (granite-rate (var-get granite-yield)))
+        { zest-yield: zest-rate,
+          granite-yield: granite-rate,
+          optimal-protocol: (var-get optimal-protocol),
+          yield-difference: (if (> zest-rate granite-rate) 
+                               (- zest-rate granite-rate) 
+                               (- granite-rate zest-rate)),
+          should-rebalance: (>= (if (> zest-rate granite-rate) 
+                                   (- zest-rate granite-rate) 
+                                   (- granite-rate zest-rate)) 
+                               REBALANCE_THRESHOLD) }))
+
+(define-read-only (get-rebalance-recommendation)
+    (let ((comparison (get-yield-comparison)))
+        (if (get should-rebalance comparison)
+            { recommendation: "REBALANCE",
+              protocol: (if (> (get zest-yield comparison) (get granite-yield comparison)) 
+                           ZEST_PROTOCOL 
+                           GRANITE_PROTOCOL),
+              yield-difference: (get yield-difference comparison) }
+            { recommendation: "HOLD",
+              protocol: (get optimal-protocol comparison),
+              yield-difference: (get yield-difference comparison) })))
 
 ;; private functions
 (define-private (update-optimal-protocol)
