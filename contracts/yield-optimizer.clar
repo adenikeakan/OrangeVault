@@ -28,6 +28,9 @@
 (define-data-var total-deposited uint u0)
 (define-data-var last-yield-update uint u0)
 (define-data-var optimal-protocol (string-ascii 20) ZEST_PROTOCOL)
+(define-data-var contract-paused bool false)
+(define-data-var total-rebalances uint u0)
+(define-data-var gas-optimization-enabled bool true)
 
 ;; data maps
 (define-map user-balances principal uint)
@@ -73,6 +76,7 @@
 
 (define-public (deposit (amount uint))
     (begin
+        (asserts! (not (var-get contract-paused)) ERR_PROTOCOL_ERROR)
         (asserts! (> amount u0) ERR_INSUFFICIENT_BALANCE)
         (map-set user-balances tx-sender 
             (+ (default-to u0 (map-get? user-balances tx-sender)) amount))
@@ -82,11 +86,30 @@
 (define-public (withdraw (amount uint))
     (let ((user-balance (default-to u0 (map-get? user-balances tx-sender))))
         (begin
+            (asserts! (not (var-get contract-paused)) ERR_PROTOCOL_ERROR)
             (asserts! (> amount u0) ERR_INSUFFICIENT_BALANCE)
             (asserts! (>= user-balance amount) ERR_INSUFFICIENT_FUNDS)
             (map-set user-balances tx-sender (- user-balance amount))
             (var-set total-deposited (- (var-get total-deposited) amount))
             (ok true))))
+
+(define-public (emergency-pause)
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (var-set contract-paused true)
+        (ok true)))
+
+(define-public (emergency-unpause)
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (var-set contract-paused false)
+        (ok true)))
+
+(define-public (toggle-gas-optimization)
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (var-set gas-optimization-enabled (not (var-get gas-optimization-enabled)))
+        (ok (var-get gas-optimization-enabled))))
 
 (define-public (rebalance-if-needed)
     (let ((zest-rate (var-get zest-yield))
@@ -97,15 +120,28 @@
                          (- granite-rate zest-rate))))
         (begin
             (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+            (asserts! (not (var-get contract-paused)) ERR_PROTOCOL_ERROR)
             (if (>= yield-diff REBALANCE_THRESHOLD)
                 (begin
                     (unwrap-panic (update-optimal-protocol))
+                    (var-set total-rebalances (+ (var-get total-rebalances) u1))
                     (ok { rebalanced: true, 
                           protocol: (var-get optimal-protocol),
-                          yield-difference: yield-diff }))
+                          yield-difference: yield-diff,
+                          rebalance-count: (var-get total-rebalances) }))
                 (ok { rebalanced: false, 
                       protocol: current-optimal,
-                      yield-difference: yield-diff })))))
+                      yield-difference: yield-diff,
+                      rebalance-count: (var-get total-rebalances) })))))
+
+(define-public (batch-deposit (amounts (list 10 uint)) (users (list 10 principal)))
+    (let ((batch-total (fold + amounts u0)))
+        (begin
+            (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+            (asserts! (not (var-get contract-paused)) ERR_PROTOCOL_ERROR)
+            (asserts! (is-eq (len amounts) (len users)) ERR_INVALID_PROTOCOL)
+            (var-set total-deposited (+ (var-get total-deposited) batch-total))
+            (ok { processed: (len amounts), total-amount: batch-total }))))
 
 ;; read only functions
 (define-read-only (get-user-balance (user principal))
@@ -160,6 +196,30 @@
             { recommendation: "HOLD",
               protocol: (get optimal-protocol comparison),
               yield-difference: (get yield-difference comparison) })))
+
+(define-read-only (get-system-status)
+    { total-deposited: (var-get total-deposited),
+      optimal-protocol: (var-get optimal-protocol),
+      contract-paused: (var-get contract-paused),
+      gas-optimization-enabled: (var-get gas-optimization-enabled),
+      total-rebalances: (var-get total-rebalances),
+      last-yield-update: (var-get last-yield-update),
+      current-block: stacks-block-height })
+
+(define-read-only (get-performance-metrics)
+    (let ((zest-rate (var-get zest-yield))
+          (granite-rate (var-get granite-yield))
+          (total-funds (var-get total-deposited)))
+        { zest-yield: zest-rate,
+          granite-yield: granite-rate,
+          yield-spread: (if (> zest-rate granite-rate) 
+                           (- zest-rate granite-rate) 
+                           (- granite-rate zest-rate)),
+          optimal-yield: (if (> zest-rate granite-rate) zest-rate granite-rate),
+          total-funds: total-funds,
+          rebalance-efficiency: (if (> (var-get total-rebalances) u0)
+                                   (/ total-funds (var-get total-rebalances))
+                                   u0) }))
 
 ;; private functions
 (define-private (update-optimal-protocol)
